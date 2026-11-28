@@ -1,0 +1,7 @@
+{
+  "name": "pong-pop",
+  "private": true,
+  "scripts": {
+    "test": "node --test"
+  }
+}
