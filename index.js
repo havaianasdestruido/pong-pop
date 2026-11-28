@@ -19,6 +19,10 @@ let playerDirection = 0;
 let score = { player: 0, ai: 0 };
 let windows = null;
 let state = null;
+// Last rounded position actually pushed to each popup. Mutated in place instead
+// of being rebuilt every frame, so rendering allocates nothing per frame. The
+// keys must match the ones render() passes to moveWindow(); values start as NaN
+// so the first move always issues a moveTo().
 let lastRenderPositions = null;
 
 function popupFeatures(width, height, x, y) {
@@ -82,7 +86,11 @@ function play() {
   windows.player.location.replace("./popups/player.html");
   score = { player: 0, ai: 0 };
   updateScore();
-  lastRenderPositions = null;
+  lastRenderPositions = {
+    player: { x: NaN, y: NaN },
+    ai: { x: NaN, y: NaN },
+    ball: { x: NaN, y: NaN },
+  };
   state = {
     bounds,
     playerY: midY - PADDLE_HEIGHT / 2,
@@ -200,15 +208,13 @@ function updateScore() {
 function moveWindow(windowRef, key, x, y) {
   const nextX = Math.round(x);
   const nextY = Math.round(y);
-  const previous = lastRenderPositions?.[key];
+  const previous = lastRenderPositions[key];
 
-  if (previous && previous.x === nextX && previous.y === nextY) return;
+  if (previous.x === nextX && previous.y === nextY) return;
 
   windowRef.moveTo(nextX, nextY);
-  lastRenderPositions = {
-    ...lastRenderPositions,
-    [key]: { x: nextX, y: nextY },
-  };
+  previous.x = nextX;
+  previous.y = nextY;
 }
 
 function render() {
