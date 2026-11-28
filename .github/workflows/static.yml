@@ -14,6 +14,8 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  # Needed to delete stale Pages artifacts left over from previous attempts
+  actions: write
 
 # Allow only one concurrent deployment, skipping runs queued between the run in-progress and latest queued.
 # However, do NOT cancel in-progress runs as we want to allow these production deployments to complete.
@@ -26,18 +28,58 @@ jobs:
   deploy:
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment-retry.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
       - name: Setup Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
+      # Re-running a failed job uploads a second "github-pages" artifact, and
+      # deploy-pages requires exactly one ("Multiple artifacts named
+      # github-pages were unexpectedly found"). Remove any artifact left over
+      # from a previous attempt so re-runs stay idempotent.
+      - name: Clean up stale Pages artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" \
+            --jq '.artifacts[] | select(.name == "github-pages") | .id' \
+            | while read -r id; do
+                echo "Deleting stale github-pages artifact $id"
+                gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id" || true
+              done
       - name: Upload artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           # Upload entire repository
           path: '.'
+      # The artifact API is eventually consistent: the upload step can finish
+      # before the artifact is visible to deploy-pages, which then fails with
+      # "No artifacts named github-pages were found". Poll until exactly one
+      # artifact is visible before deploying.
+      - name: Wait for Pages artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 12); do
+            count=$(gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/artifacts" \
+              --jq '[.artifacts[] | select(.name == "github-pages")] | length' 2>/dev/null || echo 0)
+            if [ "$count" = "1" ]; then
+              echo "github-pages artifact is visible"
+              exit 0
+            fi
+            echo "Found $count github-pages artifact(s), retrying in 5s..."
+            sleep 5
+          done
+          echo "::error::Timed out waiting for github-pages artifact"
+          exit 1
       - name: Deploy to GitHub Pages
         id: deployment
+        uses: actions/deploy-pages@v5
+      # Transient Pages/Actions API errors can still fail the deploy step;
+      # retry once before giving up.
+      - name: Retry deploy to GitHub Pages
+        id: deployment-retry
+        if: failure() && steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v5
